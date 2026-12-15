@@ -2,10 +2,14 @@ name: Build opensandbox-server Offline Bundle
 
 # Assemble an offline deployment bundle for opensandbox-server.
 #
-# The bundle contains three images:
-#   opensandbox/server:latest                     -> opensandbox-server.tar.zst
-#   opensandbox/execd:v1.0.22                     -> opensandbox-execd.tar.zst
+# The bundle contains five images:
+#   opensandbox/server:latest                      -> opensandbox-server.tar.zst
+#   opensandbox/execd:release-1.3.1                -> opensandbox-execd.tar.zst
+#   opensandbox/controller:release-1.3.1          -> opensandbox-controller.tar.zst
+#   opensandbox/ingress:release-1.3.1             -> opensandbox-ingress.tar.zst
 #   ghcr.io/flowerbirds/opensandbox-runtime:latest -> opensandbox-runtime.tar.zst
+#
+# 从 OpenSandbox 1.x 起，上游镜像 tag 统一为 release-<ver>（如 release-1.3.1）。
 #
 # The server image is pulled as a pinned version and then re-tagged to
 # :latest before export, so the bundle carries a stable tag that can be
@@ -22,7 +26,7 @@ on:
       version:
         description: 'Bundle version (used in the folder / tarball name).'
         required: false
-        default: '0.2.2'
+        default: '1.3.1'
       publish_release:
         description: 'Publish the tarballs as a GitHub Release asset.'
         type: boolean
@@ -35,9 +39,11 @@ permissions:
   contents: read
 
 env:
-  SERVER_IMAGE: opensandbox/server:v0.2.2
+  SERVER_IMAGE: opensandbox/server:release-1.3.1
   SERVER_IMAGE_LATEST: opensandbox/server:latest
-  EXECD_IMAGE: opensandbox/execd:v1.0.22
+  EXECD_IMAGE: opensandbox/execd:release-1.3.1
+  CONTROLLER_IMAGE: opensandbox/controller:release-1.3.1
+  INGRESS_IMAGE: opensandbox/ingress:release-1.3.1
   RUNTIME_IMAGE: ghcr.io/flowerbirds/opensandbox-runtime:latest
 
 jobs:
@@ -66,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
-            # tag looks like opensandbox-offline-v0.2.2
+            # tag looks like opensandbox-offline-v1.3.1
             VERSION="${GITHUB_REF_NAME#opensandbox-offline-v}"
           else
             VERSION="${{ inputs.version }}"
@@ -88,7 +94,7 @@ jobs:
           fi
           zstd --version
 
-      # All three images are pulled anonymously: the ghcr.io package is public
+      # All five images are pulled anonymously: the ghcr.io package is public
       # and the Docker Hub images are not owned by this repo. No registry login.
       #
       # 架构校验只告警不中断：runner 使用 containerd image store 时，多架构 tag
@@ -98,7 +104,7 @@ jobs:
       - name: Pull images for linux/${{ matrix.docker_arch }}
         run: |
           set -euo pipefail
-          for img in "${SERVER_IMAGE}" "${EXECD_IMAGE}" "${RUNTIME_IMAGE}"; do
+          for img in "${SERVER_IMAGE}" "${EXECD_IMAGE}" "${CONTROLLER_IMAGE}" "${INGRESS_IMAGE}" "${RUNTIME_IMAGE}"; do
             docker pull --platform "linux/${{ matrix.docker_arch }}" "$img"
             arch="$(docker image inspect --format '{{.Architecture}}' "$img")"
             if [[ -z "$arch" ]]; then
@@ -153,6 +159,8 @@ jobs:
           save_img "${RUNTIME_IMAGE}"       "$BUNDLE/opensandbox-runtime.tar.zst"
           save_img "${SERVER_IMAGE_LATEST}" "$BUNDLE/opensandbox-server.tar.zst"
           save_img "${EXECD_IMAGE}"         "$BUNDLE/opensandbox-execd.tar.zst"
+          save_img "${CONTROLLER_IMAGE}"    "$BUNDLE/opensandbox-controller.tar.zst"
+          save_img "${INGRESS_IMAGE}"       "$BUNDLE/opensandbox-ingress.tar.zst"
           tar -czf "${BUNDLE}.tar.gz" "$BUNDLE"
           ls -lh "$BUNDLE" "${BUNDLE}.tar.gz"
 
@@ -203,7 +211,7 @@ jobs:
           body: |
             ## 📦 离线部署包
 
-            包含 `opensandbox/server`、`opensandbox/execd`、`opensandbox-runtime` 三个镜像的离线包，
+            包含 `opensandbox/server`、`opensandbox/execd`、`opensandbox/controller`、`opensandbox/ingress`、`opensandbox-runtime` 五个镜像的离线包，
             按架构分为两个附件。
 
             ### 附件
@@ -217,9 +225,11 @@ jobs:
 
             ```
             opensandbox-offline-${{ steps.meta.outputs.version }}.x86_64/
-            ├── opensandbox-server.tar.zst    # opensandbox/server:latest
-            ├── opensandbox-execd.tar.zst     # opensandbox/execd:v1.0.22
-            └── opensandbox-runtime.tar.zst   # ghcr.io/flowerbirds/opensandbox-runtime:latest
+            ├── opensandbox-server.tar.zst      # opensandbox/server:latest
+            ├── opensandbox-execd.tar.zst       # opensandbox/execd:release-1.3.1
+            ├── opensandbox-controller.tar.zst  # opensandbox/controller:release-1.3.1
+            ├── opensandbox-ingress.tar.zst     # opensandbox/ingress:release-1.3.1
+            └── opensandbox-runtime.tar.zst     # ghcr.io/flowerbirds/opensandbox-runtime:latest
             ```
 
             ### 使用方法
@@ -235,7 +245,7 @@ jobs:
             done
 
             # 3. 验证（server 镜像导入后的 tag 为 opensandbox/server:latest）
-            docker images | grep -E 'opensandbox/(server|execd)|opensandbox-runtime'
+            docker images | grep -E 'opensandbox/(server|execd|controller|ingress)|opensandbox-runtime'
             ```
 
             > ⚠️ 请选择与目标主机架构一致的压缩包，x86_64 与 aarch64 的镜像不可混用。
