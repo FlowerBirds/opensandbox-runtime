@@ -31,12 +31,26 @@
 # command the container should run, while the package directory is decided by
 # $RUNTIME_PKGS_DIR or its default.
 #
+# Optional user creation: when RUNTIME_UID is set (non-zero), the script
+# creates that user/group in the container so execd can resolve the uid/gid
+# of commands it is asked to run as that user. RUNTIME_GID defaults to
+# RUNTIME_UID. A user that already exists (for example one shipped by the base
+# image) is left untouched. The container command is NOT switched to that
+# user -- it keeps running as the container's original user (root).
+#
 # All output goes to stderr: the container's stdout is the data channel the
 # sandbox server collects and must stay free of noise.
 
 set -uo pipefail
 
 INSTALL_PKGS_BIN="${INSTALL_PKGS_BIN:-/usr/local/bin/install-pkgs.sh}"
+
+is_uint() {
+	case "$1" in
+	'' | *[!0-9]* | 0?*) return 1 ;;
+	*) return 0 ;;
+	esac
+}
 
 skip="$(printf '%s' "${RUNTIME_SKIP_INSTALL:-0}" | tr '[:upper:]' '[:lower:]')"
 case "$skip" in
@@ -49,6 +63,53 @@ case "$skip" in
 	fi
 	;;
 esac
+
+# --- optional user creation ------------------------------------------------
+
+if [ -n "${RUNTIME_UID:-}" ]; then
+	if ! is_uint "$RUNTIME_UID"; then
+		printf '[runtime-entrypoint] ERROR: RUNTIME_UID must be a non-negative integer, got %q\n' "$RUNTIME_UID" >&2
+		exit 1
+	fi
+	if [ -n "${RUNTIME_GID:-}" ]; then
+		if ! is_uint "$RUNTIME_GID"; then
+			printf '[runtime-entrypoint] ERROR: RUNTIME_GID must be a non-negative integer, got %q\n' "$RUNTIME_GID" >&2
+			exit 1
+		fi
+		create_gid="$RUNTIME_GID"
+	else
+		create_gid="$RUNTIME_UID"
+	fi
+	create_uid="$RUNTIME_UID"
+
+	if [ "$create_uid" -eq 0 ]; then
+		printf '[runtime-entrypoint] RUNTIME_UID=0, skipping user creation\n' >&2
+	else
+		home_dir=/home/sandbox
+
+		if ! getent group "$create_gid" >/dev/null; then
+			groupadd -g "$create_gid" sandbox \
+				|| printf '[runtime-entrypoint] WARN: groupadd -g %s sandbox failed\n' "$create_gid" >&2
+		fi
+
+		if [ -z "$(getent passwd "$create_uid")" ]; then
+			if useradd -u "$create_uid" -g "$create_gid" -M -d "$home_dir" -s /bin/sh sandbox; then
+				printf '[runtime-entrypoint] created user sandbox (uid=%s gid=%s)\n' "$create_uid" "$create_gid" >&2
+			else
+				printf '[runtime-entrypoint] WARN: useradd -u %s -g %s sandbox failed\n' "$create_uid" "$create_gid" >&2
+			fi
+		else
+			printf '[runtime-entrypoint] uid=%s already exists in /etc/passwd, skipping useradd\n' "$create_uid" >&2
+		fi
+
+		if mkdir -p "$home_dir" 2>/dev/null; then
+			chown "$create_uid:$create_gid" "$home_dir" 2>/dev/null \
+				|| printf '[runtime-entrypoint] WARN: chown %s:%s %s failed\n' "$create_uid" "$create_gid" "$home_dir" >&2
+		else
+			printf '[runtime-entrypoint] WARN: cannot create home directory %s\n' "$home_dir" >&2
+		fi
+	fi
+fi
 
 if [ "$#" -gt 0 ]; then
 	exec "$@"
