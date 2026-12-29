@@ -35,7 +35,9 @@
 # creates that user/group in the container so execd can resolve the uid/gid
 # of commands it is asked to run as that user. RUNTIME_GID defaults to
 # RUNTIME_UID. A user that already exists (for example one shipped by the base
-# image) is left untouched. The container command is NOT switched to that
+# image) is left untouched. The workspace directory (/workspace, overridable
+# via RUNTIME_WORKSPACE_DIR) is chowned recursively to that user so it can
+# write there. The container command is NOT switched to that
 # user -- it keeps running as the container's original user (root).
 #
 # All output goes to stderr: the container's stdout is the data channel the
@@ -107,6 +109,22 @@ if [ -n "${RUNTIME_UID:-}" ]; then
 				|| printf '[runtime-entrypoint] WARN: chown %s:%s %s failed\n' "$create_uid" "$create_gid" "$home_dir" >&2
 		else
 			printf '[runtime-entrypoint] WARN: cannot create home directory %s\n' "$home_dir" >&2
+		fi
+
+		# Hand /workspace to the sandbox user as well so commands run as that
+		# user can write to it. Recursive on purpose: files placed into the
+		# mount by the orchestrator or a previous run must be writable too.
+		# Note: with a host bind mount this also changes the ownership of the
+		# host-side files to uid/gid $create_uid:$create_gid.
+		workspace_dir="${RUNTIME_WORKSPACE_DIR:-/workspace}"
+		if [ -d "$workspace_dir" ]; then
+			if chown -R "$create_uid:$create_gid" "$workspace_dir" 2>/dev/null; then
+				printf '[runtime-entrypoint] chowned %s to %s:%s\n' "$workspace_dir" "$create_uid" "$create_gid" >&2
+			else
+				printf '[runtime-entrypoint] WARN: chown -R %s:%s %s failed\n' "$create_uid" "$create_gid" "$workspace_dir" >&2
+			fi
+		else
+			printf '[runtime-entrypoint] WARN: workspace directory %s not found, skipping chown\n' "$workspace_dir" >&2
 		fi
 	fi
 fi
